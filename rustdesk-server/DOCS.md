@@ -4,14 +4,16 @@ This app runs the official RustDesk Server `hbbs` rendezvous and `hbbr` relay
 services. It is not RustDesk Server Pro and does not provide a browser-based
 administration interface.
 
-## Private repository access
+## Install from the Home Assistant App Store
 
-This source repository is intended to remain private. Home Assistant Supervisor
-must be able to read the repository before it can install or update the app.
-Use only an access method supported by your Supervisor installation and keep
-any read credential outside this repository. Do not place a token in source,
-documentation, shell history, or a Git remote URL. Private-repository access
-has not been tested from this development environment.
+1. In Home Assistant, open **Settings → Apps → Install app**.
+2. Open the menu and choose **Repositories**.
+3. Add `https://github.com/jovanni-hernandez/ha-rustdesk-server`.
+4. Find **RustDesk Server**, install it, then start it.
+
+The source repository is public, so Supervisor does not need GitHub credentials
+to fetch it. The server private key is generated at runtime in the app's
+persistent data directory; it is not stored in this repository.
 
 ## Network setup
 

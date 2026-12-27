@@ -1,5 +1,8 @@
 # Security policy
 
+This repository is public. Do not put credentials, live hostnames, or personal
+network addresses in source, issues, or pull requests.
+
 ## Secret handling
 
 Never commit credentials, RustDesk private keys, Home Assistant tokens, API
