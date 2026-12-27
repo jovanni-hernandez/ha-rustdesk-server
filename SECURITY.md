@@ -8,9 +8,9 @@ is generated at runtime and stored under the app's private persistent data
 directory. Backups containing that directory must be treated as sensitive.
 
 The repository ignores common credential, key, database, and local environment
-files. CI also checks for high-signal secret patterns. These checks are
-defense-in-depth, not proof that a change contains no secrets: review every
-change before committing it.
+files. The optional `scripts/check_repo_secrets.py` helper checks for
+high-signal secret patterns. These checks are defense-in-depth, not proof that
+a change contains no secrets: review every change before committing it.
 
 ## Reporting a vulnerability
 
