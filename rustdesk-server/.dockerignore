@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+**/id_ed25519
+**/id_ed25519.pub
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+**/secrets.yaml
+**/secrets.yml
+**/*.db
+**/*.sqlite
+**/*.sqlite3

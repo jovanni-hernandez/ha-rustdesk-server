@@ -1,0 +1,26 @@
+name: "RustDesk Server"
+slug: "rustdesk_server"
+description: "Self-hosted RustDesk rendezvous and relay services"
+version: "1.1.16-1"
+url: "https://github.com/jovanni-hernandez/ha-rustdesk-server"
+startup: services
+boot: auto
+init: false
+arch:
+  - amd64
+ports:
+  "21115/tcp": 21115
+  "21116/tcp": 21116
+  "21116/udp": 21116
+  "21117/tcp": 21117
+ports_description:
+  "21115/tcp": "NAT-type test and online status"
+  "21116/tcp": "TCP hole punching and connection service"
+  "21116/udp": "ID registration and heartbeat"
+  "21117/tcp": "Relay service"
+map:
+  - type: data
+options:
+  relay: ""
+schema:
+  relay: str?
