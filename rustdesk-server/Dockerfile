@@ -28,7 +28,7 @@ RUN \
 COPY rootfs /
 
 RUN chmod 0755 \
-    /etc/s6-overlay/s6-rc.d/data-init/up \
+    /etc/s6-overlay/s6-rc.d/data-init/run \
     /etc/s6-overlay/s6-rc.d/rustdesk-panel/run \
     /usr/local/bin/rustdesk-panel.py
 
