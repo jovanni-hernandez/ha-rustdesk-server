@@ -8,24 +8,52 @@ import logging
 import os
 import signal
 import socket
+import stat
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
+from collections import deque
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 DATA_DIR = "/data"
 DATABASE = os.path.join(DATA_DIR, "db_v2.sqlite3")
 PUBLIC_KEY = os.path.join(DATA_DIR, "id_ed25519.pub")
 ACCESS_STATE = os.path.join(DATA_DIR, "remote_access")
+LOG_DIR = os.path.join(DATA_DIR, "logs")
 INGRESS_PORT = 8099
 INGRESS_PROXY = "172.30.32.2"
 MAX_CLIENTS = 500
 ONLINE_BATCH_SIZE = 100
 ONLINE_PORT = 21115
+LOG_MAX_BYTES = 1_048_576
+LOG_BACKUPS = 4
+MAX_LOG_LINES = 200
+MAX_LOG_LINE_CHARS = 4096
+
+
+def log_path(source: str) -> str:
+    if source == "panel":
+        return os.path.join(LOG_DIR, "panel-audit.jsonl")
+    if source in ("hbbs", "hbbr"):
+        return os.path.join(LOG_DIR, f"{source}.log")
+    raise ValueError("Unknown log source")
+
+
+def ensure_log_directory() -> None:
+    try:
+        os.mkdir(LOG_DIR, 0o700)
+    except FileExistsError:
+        pass
+    metadata = os.lstat(LOG_DIR)
+    if not stat.S_ISDIR(metadata.st_mode):
+        raise OSError("Log directory is not a directory")
+    if stat.S_IMODE(metadata.st_mode) != 0o700:
+        os.chmod(LOG_DIR, 0o700)
+
 
 HTML = r"""<!doctype html>
 <html lang="en">
@@ -50,6 +78,8 @@ HTML = r"""<!doctype html>
       border-radius: .55rem; color: #10151d; background: #9dd7ff;
       font: inherit; font-weight: 700; cursor: pointer; }
     button:disabled { opacity: .55; cursor: wait; }
+    select { min-height: 2.75rem; padding: .45rem .65rem; border: 1px solid #536277;
+      border-radius: .55rem; color: inherit; background: #0e141c; font: inherit; }
     #toggle.closed { background: #ffb4a9; }
     #public-key { display: block; overflow-wrap: anywhere; white-space: pre-wrap;
       padding: .8rem; margin: .6rem 0; border-radius: .5rem;
@@ -61,6 +91,9 @@ HTML = r"""<!doctype html>
     .online { color: #72e3a0; font-weight: 700; }
     .offline { color: #aab7c8; }
     .unknown { color: #ffd27d; }
+    #log-output { max-height: 24rem; overflow: auto; padding: .8rem;
+      border-radius: .5rem; background: #0e141c; white-space: pre-wrap;
+      overflow-wrap: anywhere; font: .82rem/1.45 ui-monospace, monospace; }
     #notice { min-height: 1.5em; }
     @media (min-width: 42rem) {
       main { margin-top: 2rem; }
@@ -109,6 +142,25 @@ HTML = r"""<!doctype html>
       </div>
       <p id="online-note" class="muted"></p>
     </section>
+    <section class="card" aria-labelledby="logs-heading">
+      <div class="row">
+        <h2 id="logs-heading">Audit and server logs</h2>
+        <button id="refresh-logs" type="button">Refresh logs</button>
+      </div>
+      <div class="row">
+        <label for="log-source">Log source</label>
+        <select id="log-source">
+          <option value="panel">Panel access actions</option>
+          <option value="hbbs">RustDesk ID service (hbbs)</option>
+          <option value="hbbr">RustDesk relay service (hbbr)</option>
+        </select>
+      </div>
+      <p id="log-summary" class="muted">Loading recent events…</p>
+      <pre id="log-output" aria-live="polite"></pre>
+      <p class="muted">Server logs record only events RustDesk observes; direct
+        peer-to-peer sessions may not appear. Client IDs and IP addresses may be
+        included.</p>
+    </section>
     <p id="notice" class="muted" role="status" aria-live="polite"></p>
   </main>
   <script>
@@ -120,6 +172,9 @@ HTML = r"""<!doctype html>
     const clients = document.querySelector("#clients");
     const summary = document.querySelector("#client-summary");
     const onlineNote = document.querySelector("#online-note");
+    const logSource = document.querySelector("#log-source");
+    const logSummary = document.querySelector("#log-summary");
+    const logOutput = document.querySelector("#log-output");
     const notice = document.querySelector("#notice");
     let currentEnabled = true;
 
@@ -177,6 +232,26 @@ HTML = r"""<!doctype html>
       }
     }
 
+    async function loadLogs() {
+      logSummary.textContent = "Loading recent events…";
+      try {
+        const response = await fetch(
+          `api/logs?source=${encodeURIComponent(logSource.value)}&limit=200`,
+          { cache: "no-store" }
+        );
+        if (!response.ok) throw new Error("Log request failed.");
+        const data = await response.json();
+        logOutput.textContent = data.entries.length
+          ? data.entries.join("\n")
+          : "No retained events.";
+        logSummary.textContent =
+          `Showing ${data.entries.length} newest line${data.entries.length === 1 ? "" : "s"}.`;
+      } catch (error) {
+        logOutput.textContent = "";
+        logSummary.textContent = "Could not load logs. Try refreshing.";
+      }
+    }
+
     toggle.addEventListener("click", async () => {
       const enabled = !currentEnabled;
       const message = enabled
@@ -192,8 +267,11 @@ HTML = r"""<!doctype html>
           body: JSON.stringify({ enabled })
         });
         if (!response.ok) throw new Error("Toggle request failed.");
+        const result = await response.json();
         await loadStatus();
-        notice.textContent = enabled ? "Remote access is open." : "Remote access is closed.";
+        notice.textContent = result.audit_saved === false
+          ? "Remote access changed, but the action audit record was not saved."
+          : (enabled ? "Remote access is open." : "Remote access is closed.");
       } catch (error) {
         toggle.disabled = false;
         notice.textContent = "Could not change remote access.";
@@ -210,7 +288,10 @@ HTML = r"""<!doctype html>
     });
 
     document.querySelector("#refresh").addEventListener("click", loadStatus);
+    document.querySelector("#refresh-logs").addEventListener("click", loadLogs);
+    logSource.addEventListener("change", loadLogs);
     loadStatus();
+    loadLogs();
     window.setInterval(loadStatus, 15000);
   </script>
 </body>
@@ -391,11 +472,89 @@ def read_public_key() -> str | None:
     return key
 
 
+class RotatingLog:
+    def __init__(self, path: str, *, sync: bool = False) -> None:
+        self.path = path
+        self.sync = sync
+        self._lock = threading.Lock()
+
+    def _rotate_if_needed(self, incoming_size: int) -> None:
+        try:
+            current_size = os.stat(self.path, follow_symlinks=False).st_size
+        except FileNotFoundError:
+            current_size = 0
+        if current_size == 0 or current_size + incoming_size <= LOG_MAX_BYTES:
+            return
+
+        for index in range(LOG_BACKUPS, 0, -1):
+            source = self.path if index == 1 else f"{self.path}.{index - 1}"
+            destination = f"{self.path}.{index}"
+            if not os.path.lexists(source):
+                continue
+            if index == LOG_BACKUPS and os.path.lexists(destination):
+                os.unlink(destination)
+            os.replace(source, destination)
+
+    def append(self, data: bytes) -> None:
+        if not data:
+            return
+        with self._lock:
+            ensure_log_directory()
+            self._rotate_if_needed(len(data))
+            flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
+            flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+            descriptor = os.open(self.path, flags, 0o600)
+            try:
+                if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                    raise OSError("Log path is not a regular file")
+                offset = 0
+                while offset < len(data):
+                    offset += os.write(descriptor, data[offset:])
+                if self.sync:
+                    os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+
+
+def read_log_tail(source: str, limit: int) -> list[str]:
+    path = log_path(source)
+    if os.path.islink(LOG_DIR) or not os.path.isdir(LOG_DIR):
+        return []
+
+    lines: deque[str] = deque(maxlen=limit)
+    paths = [f"{path}.{index}" for index in range(LOG_BACKUPS, 0, -1)]
+    paths.append(path)
+    for candidate in paths:
+        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(candidate, flags)
+        except (FileNotFoundError, OSError):
+            continue
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                continue
+            with os.fdopen(descriptor, "rb", closefd=False) as log_file:
+                for raw_line in log_file:
+                    line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                    if len(line) > MAX_LOG_LINE_CHARS:
+                        line = line[:MAX_LOG_LINE_CHARS] + " … [line truncated]"
+                    lines.append(line)
+        finally:
+            os.close(descriptor)
+    return list(lines)
+
+
 class RustDeskController:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._shutdown = threading.Event()
         self._children: dict[str, subprocess.Popen | None] = {}
+        self._log_writers = {
+            name: RotatingLog(log_path(name))
+            for name in ("hbbs", "hbbr")
+        }
+        self._audit_log = RotatingLog(log_path("panel"), sync=True)
+        self._log_threads: dict[str, threading.Thread] = {}
         if not os.path.lexists(ACCESS_STATE):
             self._write_enabled(True)
         self._enabled = self._read_enabled()
@@ -448,28 +607,73 @@ class RustDeskController:
         else:
             command = ["/opt/rustdesk-server/hbbr", "-k", "_"]
         logging.info("Starting RustDesk %s", name)
-        self._children[name] = subprocess.Popen(
+        process = subprocess.Popen(
             command,
             cwd=DATA_DIR,
             env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": DATA_DIR},
             stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             close_fds=True,
             start_new_session=True,
         )
+        self._children[name] = process
+        reader = threading.Thread(
+            target=self._capture_output,
+            args=(name, process),
+            name=f"rustdesk-{name}-log",
+            daemon=True,
+        )
+        self._log_threads[name] = reader
+        reader.start()
 
-    @staticmethod
-    def _stop(process: subprocess.Popen | None, name: str) -> None:
+    def _capture_output(self, name: str, process: subprocess.Popen) -> None:
+        stream = process.stdout
+        if stream is None:
+            return
+        writer = self._log_writers[name]
+        logging_failed = False
+        try:
+            while True:
+                chunk = stream.read1(65536)
+                if not chunk:
+                    break
+                if logging_failed:
+                    pass
+                else:
+                    try:
+                        writer.append(chunk)
+                    except OSError:
+                        logging.exception("Could not persist RustDesk %s logs", name)
+                        logging_failed = True
+                console = getattr(sys.stdout, "buffer", None)
+                if console is not None:
+                    try:
+                        console.write(chunk)
+                        console.flush()
+                    except OSError:
+                        pass
+        except OSError:
+            logging.exception("Could not read RustDesk %s output", name)
+        finally:
+            stream.close()
+
+    def _stop(self, process: subprocess.Popen | None, name: str) -> None:
         if process is None:
             return
-        if process.poll() is not None:
-            return
-        logging.info("Stopping RustDesk %s", name)
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=2)
+        if process.poll() is None:
+            logging.info("Stopping RustDesk %s", name)
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=2)
+        reader = self._log_threads.get(name)
+        if reader is not None and reader is not threading.current_thread():
+            reader.join(timeout=2)
+            if not reader.is_alive():
+                self._log_threads.pop(name, None)
 
     def _reconcile(self) -> None:
         with self._lock:
@@ -491,13 +695,38 @@ class RustDeskController:
             except OSError:
                 logging.exception("Could not reconcile RustDesk services")
 
-    def set_enabled(self, enabled: bool) -> None:
+    def set_enabled(self, enabled: bool) -> bool:
         with self._lock:
             if enabled == self._enabled:
-                return
+                return False
             self._write_enabled(enabled)
             self._enabled = enabled
         self._reconcile()
+        return True
+
+    def record_access_event(self, actor_id: str, enabled: bool, result: str) -> bool:
+        safe_actor_id = "".join(
+            character if character.isprintable() else "_"
+            for character in actor_id.strip()[:128]
+        )
+        event = {
+            "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "event": "remote_access",
+            "actor_id": safe_actor_id,
+            "requested_state": "open" if enabled else "closed",
+            "result": result,
+        }
+        try:
+            payload = (json.dumps(event, separators=(",", ":")) + "\n").encode("utf-8")
+            self._audit_log.append(payload)
+            return True
+        except OSError:
+            logging.exception("Could not persist remote-access audit event")
+            return False
+
+    @staticmethod
+    def logs(source: str, limit: int) -> list[str]:
+        return read_log_tail(source, limit)
 
     def status(self) -> dict:
         with self._lock:
@@ -574,11 +803,32 @@ class PanelHandler(BaseHTTPRequestHandler):
         if not self._authorized_ingress():
             self._send(403, b"Forbidden", "text/plain; charset=utf-8")
             return
-        path = urlsplit(self.path).path.rstrip("/") or "/"
+        request = urlsplit(self.path)
+        path = request.path.rstrip("/") or "/"
         if path == "/":
             self._send(200, HTML.encode("utf-8"), "text/html; charset=utf-8")
         elif path == "/api/status":
             body = json.dumps(self.controller.status(), separators=(",", ":")).encode("utf-8")
+            self._send(200, body, "application/json; charset=utf-8")
+        elif path == "/api/logs":
+            query = parse_qs(request.query, keep_blank_values=True)
+            source = query.get("source", ["panel"])[0]
+            limit_text = query.get("limit", ["100"])[0]
+            if source not in ("panel", "hbbs", "hbbr"):
+                self._send(400, b"Invalid log source", "text/plain; charset=utf-8")
+                return
+            try:
+                limit = int(limit_text)
+            except ValueError:
+                self._send(400, b"Invalid log limit", "text/plain; charset=utf-8")
+                return
+            if not 1 <= limit <= MAX_LOG_LINES:
+                self._send(400, b"Invalid log limit", "text/plain; charset=utf-8")
+                return
+            body = json.dumps(
+                {"source": source, "entries": self.controller.logs(source, limit)},
+                separators=(",", ":"),
+            ).encode("utf-8")
             self._send(200, body, "application/json; charset=utf-8")
         else:
             self._send(404, b"Not found", "text/plain; charset=utf-8")
@@ -608,12 +858,30 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._send(400, b"Invalid request", "text/plain; charset=utf-8")
             return
         try:
-            self.controller.set_enabled(enabled)
+            changed = self.controller.set_enabled(enabled)
         except OSError:
+            audit_saved = self.controller.record_access_event(
+                self.headers.get("X-Remote-User-Id", ""),
+                enabled,
+                "error",
+            )
             logging.exception("Could not update remote-access state")
-            self._send(500, b"Could not update remote access", "text/plain; charset=utf-8")
+            body = json.dumps(
+                {"saved": False, "audit_saved": audit_saved},
+                separators=(",", ":"),
+            ).encode("utf-8")
+            self._send(500, body, "application/json; charset=utf-8")
             return
-        self._send(200, b'{"saved":true}', "application/json; charset=utf-8")
+        audit_saved = self.controller.record_access_event(
+            self.headers.get("X-Remote-User-Id", ""),
+            enabled,
+            "changed" if changed else "unchanged",
+        )
+        body = json.dumps(
+            {"saved": True, "audit_saved": audit_saved},
+            separators=(",", ":"),
+        ).encode("utf-8")
+        self._send(200, body, "application/json; charset=utf-8")
 
 
 def main() -> int:

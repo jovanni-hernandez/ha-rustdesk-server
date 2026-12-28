@@ -64,6 +64,18 @@ online status is queried from `hbbs` and is unavailable while remote access is
 closed. A client can take roughly 30–45 seconds to appear offline after it
 disconnects because RustDesk uses a registration timeout.
 
+The panel's **Audit and server logs** section shows persisted panel open/close
+actions and recent `hbbs`/`hbbr` output. Logs are stored in the app's private
+`/data/logs` directory. Each source retains at most five files of 1 MiB each,
+rotating older entries out. Panel action records include the UTC time, requested
+state, result, and authenticated Home Assistant user ID.
+
+RustDesk server logs can contain client IDs and IP addresses. The panel is
+admin-only, but treat app-data backups as sensitive. These are server-observed
+events, not a complete session audit: direct peer-to-peer sessions may not
+appear, and OSS does not provide RustDesk Pro's connection, file-transfer,
+alarm, or console audit records.
+
 ## Configure RustDesk clients
 
 After the app starts, copy the **public** key from the Ingress panel. Do not
