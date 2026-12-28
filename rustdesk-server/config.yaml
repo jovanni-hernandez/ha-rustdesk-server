@@ -1,11 +1,14 @@
 name: "RustDesk Server"
 slug: "rustdesk_server"
 description: "Self-hosted RustDesk rendezvous and relay services"
-version: "1.1.16-1"
+version: "1.1.16-2"
 url: "https://github.com/jovanni-hernandez/ha-rustdesk-server"
 startup: services
 boot: auto
 init: false
+ingress: true
+ingress_port: 8099
+panel_admin: true
 arch:
   - amd64
 ports:

@@ -15,6 +15,11 @@ files. The optional `scripts/check_repo_secrets.py` helper checks for
 high-signal secret patterns. These checks are defense-in-depth, not proof that
 a change contains no secrets: review every change before committing it.
 
+The management panel is available through Home Assistant Ingress, accepts
+requests only from the Supervisor ingress proxy, and does not receive the
+Supervisor token or Home Assistant API access. It returns registered client
+IDs and the public server key, never the private key.
+
 ## Reporting a vulnerability
 
 Do not put exploit details, credentials, keys, or private infrastructure

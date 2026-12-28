@@ -3,6 +3,8 @@ FROM ${BUILD_FROM}
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
+RUN apk add --no-cache python3
+
 ARG RUSTDESK_SERVER_VERSION=1.1.16
 ARG RUSTDESK_SERVER_AMD64_SHA256=0565c41affe6c3f409b0bddfaf5a24ccbf3f64f5f8e3fec250b69a0d5f6bdbcf
 
@@ -27,8 +29,8 @@ COPY rootfs /
 
 RUN chmod 0755 \
     /etc/s6-overlay/s6-rc.d/data-init/up \
-    /etc/s6-overlay/s6-rc.d/hbbs/run \
-    /etc/s6-overlay/s6-rc.d/hbbr/run
+    /etc/s6-overlay/s6-rc.d/rustdesk-panel/run \
+    /usr/local/bin/rustdesk-panel.py
 
 ARG BUILD_DATE
 ARG BUILD_DESCRIPTION

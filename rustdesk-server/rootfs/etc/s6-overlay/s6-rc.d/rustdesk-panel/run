@@ -6,7 +6,7 @@ set -o pipefail
 cd /data
 umask 0077
 
-bashio::log.info "Starting RustDesk relay service: $(/opt/rustdesk-server/hbbr --version)"
 exec /command/s6-setuidgid rustdesk \
     /usr/bin/env -i "PATH=/usr/sbin:/usr/bin:/sbin:/bin" "HOME=/data" \
-    /opt/rustdesk-server/hbbr -k "_"
+    "PYTHONUNBUFFERED=1" \
+    /usr/bin/python3 /usr/local/bin/rustdesk-panel.py

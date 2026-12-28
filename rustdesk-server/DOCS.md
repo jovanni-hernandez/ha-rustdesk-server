@@ -1,8 +1,10 @@
 # RustDesk Server App
 
 This app runs the official RustDesk Server `hbbs` rendezvous and `hbbr` relay
-services. It is not RustDesk Server Pro and does not provide a browser-based
-administration interface.
+services. It is not RustDesk Server Pro and does not provide user accounts,
+address books, or Pro device administration. Its Home Assistant Ingress panel
+shows the public server key and known client IDs and lets an administrator
+open or close the RustDesk services.
 
 ## Install from the Home Assistant App Store
 
@@ -10,10 +12,12 @@ administration interface.
 2. Open the menu and choose **Repositories**.
 3. Add `https://github.com/jovanni-hernandez/ha-rustdesk-server`.
 4. Find **RustDesk Server**, install it, then start it.
+5. Open **RustDesk Server** from its app page to use the Ingress panel.
 
 The source repository is public, so Supervisor does not need GitHub credentials
 to fetch it. The server private key is generated at runtime in the app's
-persistent data directory; it is not stored in this repository.
+persistent data directory; it is not stored in this repository or displayed by
+the panel.
 
 ## Network setup
 
@@ -39,14 +43,35 @@ you do not want that address publicly visible.
 The add-on publishes ports on the Home Assistant host; router forwarding is a
 separate step. Confirm your router firewall forwards only the listed ports.
 
+## Control panel and remote access
+
+Open the app's **RustDesk Server** panel in Home Assistant. The panel is served
+through Ingress. Home Assistant restricts this admin-only panel to
+administrators, and the app accepts requests only from the authenticated
+Supervisor ingress proxy.
+
+- **Open remote access** runs `hbbs` and `hbbr` on the configured ports.
+- **Close remote access** stops both services immediately. Active sessions are
+  interrupted and the ports have no RustDesk listener while closed.
+- Home Assistant's port mappings remain configured while closed. The switch
+  does not change the mappings or router forwarding rules.
+- The open/closed choice is stored with the app data and survives an app
+  restart. Existing installs default to open.
+
+The panel copies the public key from the public-key file. It never returns the
+private key. Registered client IDs come from RustDesk's local peer database;
+online status is queried from `hbbs` and is unavailable while remote access is
+closed. A client can take roughly 30–45 seconds to appear offline after it
+disconnects because RustDesk uses a registration timeout.
+
 ## Configure RustDesk clients
 
-After the app starts, copy the **public** key shown in its logs. Do not expose
-or copy the private key. In both the controlling and target RustDesk clients,
-configure:
+After the app starts, copy the **public** key from the Ingress panel. Do not
+expose or copy the private key. In both the controlling and target RustDesk
+clients, configure:
 
 - **ID Server**: your DNS name, such as `rustdesk.example.com`
-- **Key**: the public key from the app logs
+- **Key**: the public key copied from the app panel
 - **Relay Server**: leave blank initially; use the optional `relay` app setting
   only when clients need a different reachable relay address
 
@@ -56,10 +81,11 @@ approval settings.
 
 ## Persistent state and backups
 
-The server keypair and RustDesk state are stored in the app's private persistent
-data directory. Keep that data in Home Assistant backups if you want to retain
-the same server identity. Treat those backups as sensitive. If the keypair is
-lost or regenerated, update the public key on every RustDesk client.
+The server keypair, RustDesk state, client database, and remote-access switch
+state are stored in the app's private persistent data directory. Keep that data
+in Home Assistant backups if you want to retain the same server identity. Treat
+those backups as sensitive. If the keypair is lost or regenerated, update the
+public key on every RustDesk client.
 
 ## Updates
 
